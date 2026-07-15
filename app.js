@@ -1648,8 +1648,10 @@ function drawMultiLine(canvas, data, options = {}) {
 
   const ctx = canvas.getContext("2d");
   const ratio = window.devicePixelRatio || 1;
-  const width = canvas.clientWidth || canvas.parentElement.clientWidth || 800;
-  const height = Number(canvas.getAttribute("height")) || 300;
+  const rectWidth = canvas.getBoundingClientRect().width;
+  const parentWidth = canvas.parentElement?.getBoundingClientRect().width || 0;
+  const width = Math.max(360, Math.round(rectWidth || canvas.clientWidth || parentWidth || 800));
+  const height = Math.max(260, Number(canvas.getAttribute("height")) || 300);
   canvas.width = width * ratio;
   canvas.height = height * ratio;
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
@@ -2638,8 +2640,11 @@ document.addEventListener("click", (event) => {
 });
 window.addEventListener("resize", () => {
   closeMonthNotePopover();
-  drawTrend();
-  drawSkuChart();
+  clearTimeout(window.__salesForecastResizeTimer);
+  window.__salesForecastResizeTimer = setTimeout(() => {
+    drawTrend();
+    drawSkuChart();
+  }, 120);
 });
 
 loadCloudConfig();

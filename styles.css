@@ -476,6 +476,11 @@ canvas {
 .chart-area {
   position: relative;
   min-width: 0;
+  min-height: 320px;
+}
+
+#trendCanvas {
+  height: 320px;
 }
 
 .chart-tooltip {
@@ -1272,7 +1277,7 @@ tbody tr.clickable:hover {
   to { transform: rotate(360deg); }
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 1380px) {
   .app { grid-template-columns: 1fr; }
   .sidebar {
     position: static;
