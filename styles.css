@@ -200,6 +200,10 @@ body.sidebar-collapsed .side-card::before {
   display: none;
 }
 
+.cloud-url-config {
+  display: none !important;
+}
+
 .file-drop {
   display: grid;
   gap: 5px;

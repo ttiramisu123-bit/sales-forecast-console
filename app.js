@@ -127,22 +127,21 @@ function setCloudStatus(message, type = "") {
 }
 
 function cloudApiUrl() {
-  return normalize(els.cloudApiUrl?.value || localStorage.getItem("salesForecastCloudApiUrl") || DEFAULT_CLOUD_API_URL);
+  return DEFAULT_CLOUD_API_URL;
 }
 
 function saveCloudConfig() {
-  const url = normalize(els.cloudApiUrl?.value);
   const user = normalize(els.cloudUserName?.value);
-  if (url) localStorage.setItem("salesForecastCloudApiUrl", url);
+  localStorage.setItem("salesForecastCloudApiUrl", DEFAULT_CLOUD_API_URL);
   if (user) localStorage.setItem("salesForecastCloudUserName", user);
-  setCloudStatus(url ? "云端配置已保存。" : "请先填写 Apps Script URL。", url ? "success" : "error");
+  setCloudStatus("云端接口已内置，无需手动配置。", "success");
 }
 
 function loadCloudConfig() {
-  const savedUrl = localStorage.getItem("salesForecastCloudApiUrl") || "";
-  if (els.cloudApiUrl) els.cloudApiUrl.value = savedUrl || DEFAULT_CLOUD_API_URL;
+  if (els.cloudApiUrl) els.cloudApiUrl.value = DEFAULT_CLOUD_API_URL;
+  localStorage.setItem("salesForecastCloudApiUrl", DEFAULT_CLOUD_API_URL);
   if (els.cloudUserName) els.cloudUserName.value = localStorage.getItem("salesForecastCloudUserName") || "";
-  setCloudStatus(savedUrl ? "云端接口已配置，可测试连接。" : "已使用内置云端接口，可直接测试连接或导入最新。", "success");
+  setCloudStatus("云端接口已内置，可直接测试连接、导入最新或保存云端。", "success");
 }
 
 async function cloudRequest(action, payload = {}, method = "GET") {
