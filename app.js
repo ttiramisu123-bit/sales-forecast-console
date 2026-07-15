@@ -84,6 +84,7 @@ const els = Object.fromEntries([
 const numberFmt = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 0 });
 const moneyFmt = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 const pctFmt = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
+const DEFAULT_CLOUD_API_URL = "https://script.google.com/macros/s/AKfycbyhmbF0cHsSo7Z4U5RRyOOSpLauS-5jFXKVL4sY7-WSjXvTXacSV_01eO5ze1LDC7A/exec";
 
 function compactMoney(value) {
   if (!value || value < 0) return "$0";
@@ -126,7 +127,7 @@ function setCloudStatus(message, type = "") {
 }
 
 function cloudApiUrl() {
-  return normalize(els.cloudApiUrl?.value || localStorage.getItem("salesForecastCloudApiUrl"));
+  return normalize(els.cloudApiUrl?.value || localStorage.getItem("salesForecastCloudApiUrl") || DEFAULT_CLOUD_API_URL);
 }
 
 function saveCloudConfig() {
@@ -138,9 +139,10 @@ function saveCloudConfig() {
 }
 
 function loadCloudConfig() {
-  if (els.cloudApiUrl) els.cloudApiUrl.value = localStorage.getItem("salesForecastCloudApiUrl") || "";
+  const savedUrl = localStorage.getItem("salesForecastCloudApiUrl") || "";
+  if (els.cloudApiUrl) els.cloudApiUrl.value = savedUrl || DEFAULT_CLOUD_API_URL;
   if (els.cloudUserName) els.cloudUserName.value = localStorage.getItem("salesForecastCloudUserName") || "";
-  setCloudStatus(cloudApiUrl() ? "云端接口已配置，可测试连接。" : "未配置云端接口");
+  setCloudStatus(savedUrl ? "云端接口已配置，可测试连接。" : "已使用内置云端接口，可直接测试连接或导入最新。", "success");
 }
 
 async function cloudRequest(action, payload = {}, method = "GET") {
@@ -2097,6 +2099,27 @@ async function loadLatestFromCloud() {
   }
 }
 
+async function autoLoadLatestFromCloudIfBlank() {
+  if (state.rawRows.length || !cloudApiUrl()) return;
+  setLoading(true, "正在自动导入云端最新版本...");
+  try {
+    const data = await cloudRequest("latest");
+    if (!data.project) {
+      setCloudStatus("云端暂无项目版本，请先导入模板后保存云端。", "");
+      return;
+    }
+    if (state.rawRows.length) return;
+    loadProject(data.project);
+    const version = data.version || {};
+    setCloudStatus(`已自动导入云端最新版本：${version.version_id || "--"}，保存人 ${version.saved_by || "--"}`, "success");
+    showToast("已自动导入云端最新版本。", "success");
+  } catch (error) {
+    setCloudStatus(error.message ? `自动导入云端失败：${error.message}` : "自动导入云端失败。", "error");
+  } finally {
+    setLoading(false);
+  }
+}
+
 async function saveProjectToCloud() {
   if (!state.rawRows.length) {
     showToast("请先导入或加载项目后再保存云端。", "error");
@@ -2107,13 +2130,17 @@ async function saveProjectToCloud() {
     saveCloudConfig();
     const savedBy = normalize(els.cloudUserName?.value) || "未填写";
     const note = normalize(els.cloudNote?.value);
+    const keepForever = note.includes("正式版") || note.includes("月度定版");
     const data = await cloudRequest("save", {
       saved_by: savedBy,
       note,
+      keep_forever: keepForever,
       project: projectObject(),
     }, "POST");
     const version = data.version || {};
-    setCloudStatus(`已保存云端版本：${version.version_id || "--"}，保存人 ${savedBy}`, "success");
+    const cleanup = data.cleanup?.deleted ? `，已清理旧普通版本 ${data.cleanup.deleted} 份` : "";
+    const keepLabel = version.keep_forever ? "，长期保留" : "";
+    setCloudStatus(`已保存云端版本：${version.version_id || "--"}，保存人 ${savedBy}${keepLabel}${cleanup}`, "success");
     showToast("项目已保存到云端。", "success");
   } catch (error) {
     setCloudStatus(error.message || "云端保存失败。", "error");
@@ -2129,7 +2156,7 @@ async function listCloudVersions() {
     const data = await cloudRequest("list", { limit: "8" });
     const versions = data.versions || [];
     const text = versions.length
-      ? versions.map((item) => `${item.is_latest ? "最新 " : ""}${item.version_id} / ${item.saved_by || "--"} / ${item.note || "--"}`).join("\n")
+      ? versions.map((item) => `${item.is_latest ? "最新 " : ""}${item.keep_forever ? "长期 " : ""}${item.version_id} / ${item.saved_by || "--"} / ${item.note || "--"}`).join("\n")
       : "暂无云端版本。";
     setCloudStatus(text, versions.length ? "success" : "");
     showToast(`已读取 ${numberFmt.format(versions.length)} 个云端版本。`, "success");
@@ -2618,3 +2645,4 @@ window.addEventListener("resize", () => {
 
 loadCloudConfig();
 renderAll();
+autoLoadLatestFromCloudIfBlank();
