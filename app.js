@@ -43,6 +43,14 @@ const state = {
   undoStack: [],
   redoStack: [],
   microCache: new Map(),
+  summaryCache: {
+    valid: false,
+    monthly: new Map(),
+    typeMonthly: new Map(),
+    historyUnits: new Map(),
+    actualRevenue: new Map(),
+    siByMonth: new Map(),
+  },
   pendingGlobalMonths: new Set(),
   pendingTargetCells: new Set(),
   chartVisible: {
@@ -426,6 +434,17 @@ function pick(row, names) {
   return fuzzy ? row[fuzzy] : "";
 }
 
+function valueByColumn(row, index) {
+  const headers = row.__headers || Object.keys(row);
+  const key = headers[index];
+  return key ? row[key] : "";
+}
+
+function pickWithColumnFallback(row, names, fallbackIndex) {
+  const picked = pick(row, names);
+  return valueIsProvided(picked) ? picked : valueByColumn(row, fallbackIndex);
+}
+
 function detectHistoryColumns(rows) {
   const first = rows[0] || {};
   return Object.keys(first)
@@ -603,6 +622,7 @@ function buildForecast(rows) {
   state.rows = normalized.map((row) => forecastSku(row, forecastMonths, typeTrends.get(row.type)));
   state.selectedMonth = forecastMonths.includes(state.selectedMonth) ? state.selectedMonth : forecastMonths[0];
   state.selectedSku = state.selectedSku || state.rows[0]?.sku || "";
+  resetSummaryCache();
   renderAll();
 }
 
@@ -785,7 +805,7 @@ function applyPendingTypeTargetsToSku() {
 }
 
 function renderAfterTargetApply() {
-  state.microCache.clear();
+  invalidateSummaryCache();
   renderUndoButtons();
   renderMetrics();
   renderMonthlyTrendBar();
@@ -892,9 +912,8 @@ function sameMonthHistoryMonth(month) {
 function actualSameMonthRevenue(month) {
   const historyMonth = sameMonthHistoryMonth(month);
   if (!historyMonth) return 0;
-  const index = state.historyMonths.indexOf(historyMonth);
-  if (index < 0) return 0;
-  return state.rows.reduce((sum, row) => sum + Math.round((row.history[index] || 0) * row.price), 0);
+  ensureSummaryCache();
+  return state.summaryCache.actualRevenue.get(historyMonth) || 0;
 }
 
 function getRevenue(row, month, mode = "final") {
@@ -902,7 +921,106 @@ function getRevenue(row, month, mode = "final") {
   return Math.round(units * row.price);
 }
 
-function totals(month, filter = null) {
+function blankTotals() {
+  return { formulaUnits: 0, finalUnits: 0, historicUnits: 0, revenue: 0, formulaRevenue: 0, historicRevenue: 0 };
+}
+
+function resetSummaryCache() {
+  state.summaryCache = {
+    valid: false,
+    monthly: new Map(),
+    typeMonthly: new Map(),
+    historyUnits: new Map(),
+    actualRevenue: new Map(),
+    siByMonth: new Map(),
+  };
+}
+
+function invalidateSummaryCache() {
+  state.summaryCache.valid = false;
+}
+
+function ensureSummaryCache() {
+  if (state.summaryCache.valid) return;
+  rebuildSummaryCache();
+}
+
+function addToSummary(target, source) {
+  target.formulaUnits += source.formulaUnits || 0;
+  target.finalUnits += source.finalUnits || 0;
+  target.historicUnits += source.historicUnits || 0;
+  target.revenue += source.revenue || 0;
+  target.formulaRevenue += source.formulaRevenue || 0;
+  target.historicRevenue += source.historicRevenue || 0;
+  return target;
+}
+
+function typeMonthKey(type, month) {
+  return `${type}|${month}`;
+}
+
+function rebuildSummaryCache() {
+  state.microCache.clear();
+  const cache = {
+    valid: true,
+    monthly: new Map(),
+    typeMonthly: new Map(),
+    historyUnits: new Map(),
+    actualRevenue: new Map(),
+    siByMonth: new Map(),
+  };
+
+  state.months.forEach((month) => {
+    cache.monthly.set(month, blankTotals());
+    cache.siByMonth.set(month, { sum: 0, count: 0 });
+  });
+  state.historyMonths.forEach((month) => {
+    cache.historyUnits.set(month, 0);
+  });
+
+  state.rows.forEach((row) => {
+    state.historyMonths.forEach((month, index) => {
+      const units = row.history[index] || 0;
+      cache.historyUnits.set(month, (cache.historyUnits.get(month) || 0) + units);
+      cache.actualRevenue.set(month, (cache.actualRevenue.get(month) || 0) + Math.round(units * row.price));
+    });
+
+    state.months.forEach((month) => {
+      const formulaUnits = getFormulaUnits(row, month);
+      const finalUnits = getFinalUnits(row, month);
+      const historicUnits = getHistoricUnits(row, month) || 0;
+      const item = {
+        formulaUnits,
+        finalUnits,
+        historicUnits,
+        revenue: Math.round(finalUnits * row.price),
+        formulaRevenue: Math.round(formulaUnits * row.price),
+        historicRevenue: Math.round(historicUnits * row.price),
+      };
+      addToSummary(cache.monthly.get(month), item);
+      const key = typeMonthKey(row.type, month);
+      if (!cache.typeMonthly.has(key)) cache.typeMonthly.set(key, { type: row.type, month, ...blankTotals() });
+      addToSummary(cache.typeMonthly.get(key), item);
+      const si = cache.siByMonth.get(month);
+      si.sum += siFor(row.type, month);
+      si.count += 1;
+    });
+  });
+
+  state.summaryCache = cache;
+}
+
+function cachedTotals(month) {
+  ensureSummaryCache();
+  return state.summaryCache.monthly.get(month) || blankTotals();
+}
+
+function cachedTypeTotals(month) {
+  ensureSummaryCache();
+  return [...state.summaryCache.typeMonthly.values()].filter((item) => item.month === month);
+}
+
+function totalsUncached(month, filter = null) {
   return state.rows.reduce((acc, row) => {
     if (filter && !filter(row)) return acc;
     acc.formulaUnits += getFormulaUnits(row, month);
@@ -912,7 +1030,12 @@ function totals(month, filter = null) {
     acc.formulaRevenue += getRevenue(row, month, "formula");
     acc.historicRevenue += getRevenue(row, month, "historic");
     return acc;
-  }, { formulaUnits: 0, finalUnits: 0, historicUnits: 0, revenue: 0, formulaRevenue: 0, historicRevenue: 0 });
+  }, blankTotals());
+}
+
+function totals(month, filter = null) {
+  if (!filter) return cachedTotals(month);
+  return totalsUncached(month, filter);
 }
 
 function previousForecastMonth(month) {
@@ -949,7 +1072,7 @@ function selectedFilter() {
 }
 
 function renderAll() {
-  state.microCache.clear();
+  if (!state.summaryCache.valid) state.microCache.clear();
   renderControls();
   syncFilterInputs();
   renderUndoButtons();
@@ -982,6 +1105,7 @@ function renderSharedAnalysis() {
 }
 
 function renderAfterSkuDirectEdit() {
+  invalidateSummaryCache();
   renderUndoButtons();
   renderMetrics();
   renderMonthlyTrendBar();
@@ -1173,23 +1297,15 @@ function renderMonthlyTrendBar() {
 function renderTypeTable() {
   const month = state.selectedMonth;
   const total = totals(month);
-  const map = new Map();
-  state.rows.forEach((row) => {
-    if (!map.has(row.type)) map.set(row.type, { type: row.type, formula: 0, final: 0, revenue: 0, prevRevenue: 0 });
-    const item = map.get(row.type);
-    item.formula += getFormulaUnits(row, month);
-    item.final += getFinalUnits(row, month);
-    item.revenue += getRevenue(row, month);
-    const prev = previousForecastMonth(month);
-    if (prev) item.prevRevenue += getRevenue(row, prev);
-  });
-  els.typeRows.innerHTML = [...map.values()].sort((a, b) => b.revenue - a.revenue).map((row) => {
+  const prev = previousForecastMonth(month);
+  const prevByType = prev ? new Map(cachedTypeTotals(prev).map((row) => [row.type, row.revenue])) : new Map();
+  els.typeRows.innerHTML = cachedTypeTotals(month).sort((a, b) => b.revenue - a.revenue).map((row) => {
     const share = total.revenue ? row.revenue / total.revenue : 0;
-    const mom = ratio(row.revenue, row.prevRevenue);
+    const mom = ratio(row.revenue, prevByType.get(row.type) || 0);
     return `<tr>
       <td>${escapeHtml(row.type)}</td>
-      <td>${numberFmt.format(row.formula)}</td>
-      <td>${numberFmt.format(row.final)}</td>
+      <td>${numberFmt.format(row.formulaUnits)}</td>
+      <td>${numberFmt.format(row.finalUnits)}</td>
       <td>${moneyFmt.format(row.revenue)}</td>
       <td>${pctFmt.format(share * 100)}%</td>
       <td class="${rateClass(mom)}">${formatRate(mom)}</td>
@@ -1558,6 +1674,9 @@ function chartRows() {
 }
 
 function seriesForChart(metric = state.metric) {
+  const criteria = bulkFilterCriteria();
+  const filter = selectedFilter();
+  if (!filter && !hasBulkFilter(criteria)) return cachedOverallSeries(metric);
   const rows = chartRows();
   const history = state.historyMonths.map((month, index) => ({
     month,
@@ -1570,6 +1689,28 @@ function seriesForChart(metric = state.metric) {
     historic: rows.reduce((sum, row) => sum + (metric === "revenue" ? getRevenue(row, month, "historic") : (getHistoricUnits(row, month) || 0)), 0),
     si: rows.length ? average(rows.map((row) => siFor(row.type, month))) : 1,
   }));
+  return { history, forecast };
+}
+
+function cachedOverallSeries(metric = state.metric) {
+  ensureSummaryCache();
+  const history = state.historyMonths.map((month) => ({
+    month,
+    value: metric === "revenue"
+      ? (state.summaryCache.actualRevenue.get(month) || 0)
+      : (state.summaryCache.historyUnits.get(month) || 0),
+  }));
+  const forecast = state.months.map((month) => {
+    const total = cachedTotals(month);
+    const si = state.summaryCache.siByMonth.get(month);
+    return {
+      month,
+      formula: metric === "revenue" ? total.formulaRevenue : total.formulaUnits,
+      final: metric === "revenue" ? total.revenue : total.finalUnits,
+      historic: metric === "revenue" ? total.historicRevenue : total.historicUnits,
+      si: si?.count ? si.sum / si.count : 1,
+    };
+  });
   return { history, forecast };
 }
 
@@ -1884,6 +2025,7 @@ function loadHistoricForecast(rows) {
       if (/^20\d{2}-\d{2}$/.test(month)) state.historicForecast.set(adjustmentKey(sku, month), toNumber(row[key]));
     });
   });
+  invalidateSummaryCache();
   renderAll();
 }
 
@@ -1973,6 +2115,7 @@ function applySkuFactor() {
       months.forEach((month) => state.adjustments.skuFactor.set(adjustmentKey(row.sku, month), factor));
     }
   });
+  invalidateSummaryCache();
   renderAll();
 }
 
@@ -1991,6 +2134,7 @@ function applyEventUnits() {
       });
     }
   });
+  invalidateSummaryCache();
   renderAll();
 }
 
@@ -2275,7 +2419,7 @@ function prepareAdjustmentImport(rows, kind = els.templateSelect?.value || "glob
 
   if (kind === "global") {
     rows.forEach((row, index) => {
-      const month = normalizeMonth(pick(row, ["月份", "Month"]));
+      const month = normalizeMonth(pickWithColumnFallback(row, ["月份", "Month", "日期", "年月", "鏈堜唤"], 0));
       if (!month) {
         warnings.push(`第 ${index + 2} 行月份为空或格式无法识别`);
         return;
@@ -2283,27 +2427,27 @@ function prepareAdjustmentImport(rows, kind = els.templateSelect?.value || "glob
       operations.push({
         kind: "global",
         month,
-        rate: pick(row, ["全局涨幅%", "全局涨幅", "目标涨幅%", "Growth"]),
-        note: pick(row, ["备注", "Note"]),
+        rate: pickWithColumnFallback(row, ["全局涨幅%", "全局涨幅", "目标涨幅%", "Growth", "鍏ㄥ眬娑ㄥ箙%"], 1),
+        note: pickWithColumnFallback(row, ["备注", "Note", "澶囨敞"], 2),
       });
     });
   } else if (kind === "si") {
     rows.forEach((row, index) => {
-      const type = normalize(pick(row, ["Type", "类目", "品线", "Category"]));
+      const type = normalize(pickWithColumnFallback(row, ["Type", "类目", "品线", "Category"], 0));
       if (!type) {
         warnings.push(`第 ${index + 2} 行 Type 为空`);
         return;
       }
       const current = state.si[type] || Array(12).fill(1);
       const values = Array.from({ length: 12 }, (_, i) => {
-        const raw = pick(row, [`${i + 1}月`, `${i + 1}`, `M${i + 1}`]);
+        const raw = pickWithColumnFallback(row, [`${i + 1}月`, `${i + 1}`, `M${i + 1}`], i + 1);
         return valueIsProvided(raw) ? clamp(toNumber(raw) || 1, 0.3, 2.5) : current[i];
       });
       operations.push({ kind: "si", type, values });
     });
   } else if (kind === "type") {
     rows.forEach((row, index) => {
-      const type = normalize(pick(row, ["Type", "类目", "品线", "Category"]));
+      const type = normalize(pickWithColumnFallback(row, ["Type", "类目", "品线", "Category"], 0));
       if (!type) {
         warnings.push(`第 ${index + 2} 行 Type 为空`);
         return;
@@ -2315,7 +2459,7 @@ function prepareAdjustmentImport(rows, kind = els.templateSelect?.value || "glob
   } else {
     rows.forEach((row, index) => {
       const sku = normalize(pick(row, ["SKU", "MSKU", "Item"]));
-      const month = normalizeMonth(pick(row, ["月份", "Month"]));
+      const month = normalizeMonth(pickWithColumnFallback(row, ["月份", "Month", "日期", "年月"], 1));
       if (!sku || !month) {
         warnings.push(`第 ${index + 2} 行 SKU 或月份为空`);
         return;
@@ -2324,10 +2468,10 @@ function prepareAdjustmentImport(rows, kind = els.templateSelect?.value || "glob
         kind: "sku",
         sku,
         month,
-        factor: pick(row, ["系数", "Factor"]),
-        eventAdd: pick(row, ["加量", "Add"]),
-        directUnits: pick(row, ["直改", "Direct"]),
-        note: pick(row, ["备注", "Note"]),
+        factor: pickWithColumnFallback(row, ["系数", "Factor"], 2),
+        eventAdd: pickWithColumnFallback(row, ["加量", "Add"], 3),
+        directUnits: pickWithColumnFallback(row, ["直改", "Direct"], 4),
+        note: pickWithColumnFallback(row, ["备注", "Note"], 5),
       });
     });
   }
@@ -2378,8 +2522,8 @@ function confirmAdjustmentImport() {
   if (els.confirmImport) els.confirmImport.disabled = true;
   if (importJob.kind === "si" && state.rawRows.length) {
     buildForecast(state.rawRows);
-    renderAll();
   } else {
+    invalidateSummaryCache();
     renderAll();
   }
   const targetNote = ["global", "type"].includes(importJob.kind) ? "目标导入已进入表格，需点击“类目应用”后才写入 SKU。" : "批量导入已生效，可用 Ctrl+Z 撤销。";
